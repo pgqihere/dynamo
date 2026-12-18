@@ -1017,6 +1017,7 @@ fn harvest_extra_files(
         };
         if typed_filenames.contains(name)
             || is_weight_file(&path)
+            || is_partial_download(name)
             || HuggingFaceProvider::is_ignored(name)
         {
             continue;
@@ -1024,6 +1025,13 @@ fn harvest_extra_files(
         out.push(CheckedFile::from_disk(&path)?);
     }
     Ok(out)
+}
+
+/// Leftovers of an interrupted download, such as the `.incomplete` file
+/// huggingface_hub writes while it fetches a shard. They are never model
+/// metadata, and can be as large as the shard itself.
+fn is_partial_download(name: &str) -> bool {
+    name.ends_with(".incomplete")
 }
 
 #[cfg(test)]
@@ -1240,6 +1248,34 @@ mod harvest_extra_files_tests {
                 "target_for_symlink",
             ]
         );
+    }
+
+    #[test]
+    fn skips_partial_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let touch = |name: &str| {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        };
+        // left behind by an interrupted shard download
+        touch("model-00004-of-00048.safetensors.incomplete");
+        // genuine metadata next to it (kept)
+        touch("model.safetensors.index.json");
+
+        let typed: HashSet<String> = HashSet::new();
+        let names: Vec<String> = harvest_extra_files(dir.path(), &typed)
+            .unwrap()
+            .iter()
+            .map(|cf| {
+                cf.path()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names, vec!["model.safetensors.index.json"]);
     }
 
     #[test]
